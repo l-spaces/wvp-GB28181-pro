@@ -1,15 +1,8 @@
 package com.genersoft.iot.vmp.utils.redis;
 
-import com.google.common.collect.Lists;
-import org.springframework.data.redis.core.Cursor;
-import org.springframework.data.redis.core.RedisCallback;
-import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.ScanOptions;
+import com.genersoft.iot.vmp.conf.local.RedisTemplate;
 
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Redis工具类
@@ -27,21 +20,23 @@ public class RedisUtil {
      * @return
      */
     public static List<Object> scan(RedisTemplate redisTemplate, String query) {
+        return redisTemplate.scanKeys(query);
+    }
 
-        Set<String> resultKeys = (Set<String>) redisTemplate.execute((RedisCallback<Set<String>>) connection -> {
-            ScanOptions scanOptions = ScanOptions.scanOptions().match("*" + query + "*").count(1000).build();
-            Cursor<byte[]> scan = connection.scan(scanOptions);
-            Set<String> keys = new HashSet<>();
-            while (scan.hasNext()) {
-                byte[] next = scan.next();
-                keys.add(new String(next));
-            }
-            return keys;
-        });
-
-        return Lists.newArrayList(resultKeys);
+    /**
+     * 根据 pattern 删除 key，使用 SCAN 分批遍历，避免 KEYS 命令阻塞 Redis
+     * 注意：pattern 为完整的匹配表达式，不会再额外添加通配符
+     *
+     * @param redisTemplate redis 模板
+     * @param pattern       匹配表达式，例如 VMP_DEVICE_REGISTER:*
+     */
+    public static void deleteByPattern(RedisTemplate redisTemplate, String pattern) {
+        List<Object> keys = redisTemplate.scanKeys(pattern);
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        redisTemplate.delete(keys);
     }
 }
-
 
 

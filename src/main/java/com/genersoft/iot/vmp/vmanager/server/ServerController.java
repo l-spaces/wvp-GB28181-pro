@@ -17,6 +17,7 @@ import com.genersoft.iot.vmp.media.bean.MediaServer;
 import com.genersoft.iot.vmp.media.event.mediaServer.MediaServerChangeEvent;
 import com.genersoft.iot.vmp.media.service.IMediaServerService;
 import com.genersoft.iot.vmp.service.IMapService;
+import com.genersoft.iot.vmp.service.ISettingService;
 import com.genersoft.iot.vmp.service.bean.MediaServerLoad;
 import com.genersoft.iot.vmp.storager.IRedisCatchStorage;
 import com.genersoft.iot.vmp.streamProxy.service.IStreamProxyService;
@@ -96,14 +97,21 @@ public class ServerController {
     @Autowired
     private ApplicationEventPublisher applicationEventPublisher;
 
+    @Autowired
+    private ISettingService settingService;
+
 
     @GetMapping(value = "/media_server/list")
     @ResponseBody
     @Operation(summary = "流媒体服务列表", security = @SecurityRequirement(name = JwtUtils.HEADER))
     public List<MediaServer> getMediaServerList() {
         List<MediaServer> mediaServers = mediaServerService.getAll();
+        boolean writable = settingService.isActiveConfigWritable();
         List<MediaServer> result = new ArrayList<>(mediaServers.size());
         for (MediaServer mediaServer : mediaServers) {
+            if (mediaServer.isDefaultServer()) {
+                mediaServer.setConfigWritable(writable);
+            }
             result.add(maskSecret(mediaServer));
         }
         return result;
@@ -167,19 +175,39 @@ public class ServerController {
     @ResponseBody
     public void saveMediaServer(@RequestBody MediaServer mediaServer) {
         MediaServer mediaServerItemInDatabase = mediaServerService.getOneFromDatabase(mediaServer.getId());
-
-        if (mediaServerItemInDatabase != null) {
-            if (StringUtils.isBlank(mediaServer.getSecret())
-                    || SECRET_MASK.equals(mediaServer.getSecret())) {
-                mediaServer.setSecret(mediaServerItemInDatabase.getSecret());
-            }
-            mediaServerService.update(mediaServer);
-        } else {
+        boolean isNew = mediaServerItemInDatabase == null;
+        if (isNew) {
             if (StringUtils.isBlank(mediaServer.getSecret())
                     || SECRET_MASK.equals(mediaServer.getSecret())) {
                 throw new ControllerException(ErrorCode.ERROR100.getCode(), "媒体服务SECRET不能为空");
             }
             mediaServerService.add(mediaServer);
+            // 发送事件
+            MediaServerChangeEvent event = new MediaServerChangeEvent(this);
+            event.setMediaServerItemList(mediaServer);
+            applicationEventPublisher.publishEvent(event);
+        } else {
+            if (StringUtils.isBlank(mediaServer.getSecret())
+                    || SECRET_MASK.equals(mediaServer.getSecret())) {
+                mediaServer.setSecret(mediaServerItemInDatabase.getSecret());
+            }
+            mediaServerService.update(mediaServer);
+        }
+
+        if (mediaServer.isDefaultServer()) {
+            // 默认节点: 同步回写配置文件, 便于重启后保持一致
+            try {
+                settingService.saveDefaultMediaConfig(mediaServer);
+            } catch (Exception e) {
+                log.warn("[媒体节点] 默认节点回写配置文件失败: {}", e.getMessage());
+            }
+            // 强制重连: 先置为离线, 再触发状态管理按新配置连接
+            mediaServer.setStatus(false);
+            mediaServerService.update(mediaServer);
+            MediaServerChangeEvent event = new MediaServerChangeEvent(this);
+            event.setMediaServerItemList(mediaServer);
+            applicationEventPublisher.publishEvent(event);
+        } else if (isNew) {
             // 发送事件
             MediaServerChangeEvent event = new MediaServerChangeEvent(this);
             event.setMediaServerItemList(mediaServer);
